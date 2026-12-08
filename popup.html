@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <title>AppSample to HoYoLAB Migrator</title>
+    <link rel="stylesheet" href="popup.css" />
+</head>
+
+<body>
+    <div class="app">
+        <div class="col-left">
+            <div class="header">
+                <h1>AppSample &rarr; HoYoLAB</h1>
+                <div class="row-between" style="gap: 6px;">
+                    <button id="btnPopout" class="btn-mini" title="Open in detached window">Popout</button>
+                    <span class="badge">READ-ONLY</span>
+                </div>
+            </div>
+
+            <div class="card">
+                <button id="btnExtract" class="btn btn-primary">Extract Markers from AppSample</button>
+                <div id="extractStatus" class="sub-info">No marker data loaded yet.</div>
+                <div id="apiHookStatus" class="sub-info">HoYoLAB Mark API: Click Mark on an unmarked pin in HoYoLAB
+                </div>
+            </div>
+
+            <div class="card controls-card">
+                <div class="row-between">
+                    <label class="toggle-label">
+                        <input type="checkbox" id="chkDryRun" checked />
+                        <span>Simulation Mode (Dry-Run)</span>
+                    </label>
+                    <div class="delay-wrap">
+                        <label for="inputDelay">Delay</label>
+                        <input type="number" id="inputDelay" value="450" min="150" max="5000" step="50" />
+                        <span>ms</span>
+                    </div>
+                </div>
+
+                <div class="btn-group">
+                    <button id="btnStart" class="btn btn-success" disabled>Migrate Selected</button>
+                    <button id="btnStop" class="btn btn-danger" disabled>Stop</button>
+                </div>
+
+                <div class="progress-wrap">
+                    <div class="progress-bar">
+                        <div id="progressFill" class="progress-fill"></div>
+                    </div>
+                    <div class="row-between progress-meta">
+                        <span id="statusText">Ready</span>
+                        <span id="progressCount">0 / 0</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card log-card">
+                <div class="row-between log-header">
+                    <span>Activity Log</span>
+                    <button id="btnClearLog" class="btn-mini">Clear</button>
+                </div>
+                <div id="logBox" class="log-box"></div>
+            </div>
+        </div>
+
+        <div class="col-right">
+            <div class="cat-toolbar">
+                <span class="cat-title">Marker Categories</span>
+                <div class="cat-actions">
+                    <button id="btnSelectAll" class="btn-mini">Select All</button>
+                    <button id="btnDeselectAll" class="btn-mini">Reset</button>
+                </div>
+            </div>
+
+            <div class="cat-scroll">
+                <div class="cat-group">
+                    <div class="group-title">Oculus</div>
+                    <div class="cat-grid">
+                        <label class="cat-item"><input type="checkbox" value="anemoculus" /><span>Anemoculus</span><em
+                                data-count="anemoculus">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox" value="geoculus" /><span>Geoculus</span><em
+                                data-count="geoculus">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox"
+                                value="electroculus" /><span>Electroculus</span><em
+                                data-count="electroculus">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox" value="dendroculus" /><span>Dendroculus</span><em
+                                data-count="dendroculus">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox" value="hydroculus" /><span>Hydroculus</span><em
+                                data-count="hydroculus">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox" value="pyroculus" /><span>Pyroculus</span><em
+                                data-count="pyroculus">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox" value="lunoculus" /><span>Lunoculus</span><em
+                                data-count="lunoculus">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox" value="cryoculus" /><span>Cryoculus</span><em
+                                data-count="cryoculus">0/0</em></label>
+                    </div>
+                </div>
+
+                <div class="cat-group">
+                    <div class="group-title">Special Items</div>
+                    <div class="cat-grid">
+                        <label class="cat-item"><input type="checkbox" value="crimson_agate" /><span>Crimson
+                                Agate</span><em data-count="crimson_agate">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox" value="spirit_carp" /><span>Spirit Carp</span><em
+                                data-count="spirit_carp">0/0</em></label>
+                    </div>
+                </div>
+
+                <div class="cat-group">
+                    <div class="row-between group-title">
+                        <span>Shrine of Depths</span>
+                        <em id="totalShrineCount" class="group-badge">Total: 0/0</em>
+                    </div>
+                    <div class="cat-grid">
+                        <label class="cat-item"><input type="checkbox"
+                                value="shrine_mondstadt" /><span>Mondstadt</span><em
+                                data-count="shrine_mondstadt">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox" value="shrine_liyue" /><span>Liyue</span><em
+                                data-count="shrine_liyue">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox" value="shrine_inazuma" /><span>Inazuma</span><em
+                                data-count="shrine_inazuma">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox" value="shrine_sumeru" /><span>Sumeru</span><em
+                                data-count="shrine_sumeru">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox"
+                                value="shrine_fontaine" /><span>Fontaine</span><em
+                                data-count="shrine_fontaine">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox" value="shrine_natlan" /><span>Natlan</span><em
+                                data-count="shrine_natlan">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox"
+                                value="shrine_borderland" /><span>Borderland</span><em
+                                data-count="shrine_borderland">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox"
+                                value="shrine_snezhnaya" /><span>Snezhnaya</span><em
+                                data-count="shrine_snezhnaya">0/0</em></label>
+                    </div>
+                </div>
+
+                <div class="cat-group">
+                    <div class="group-title">Chests</div>
+                    <div class="cat-grid">
+                        <label class="cat-item"><input type="checkbox" value="chest_common" /><span>Common</span><em
+                                data-count="chest_common">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox"
+                                value="chest_exquisite" /><span>Exquisite</span><em
+                                data-count="chest_exquisite">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox" value="chest_precious" /><span>Precious</span><em
+                                data-count="chest_precious">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox"
+                                value="chest_luxurious" /><span>Luxurious</span><em
+                                data-count="chest_luxurious">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox"
+                                value="chest_remarkable" /><span>Remarkable</span><em
+                                data-count="chest_remarkable">0/0</em></label>
+                    </div>
+                </div>
+
+                <div class="cat-group">
+                    <div class="group-title">Exploration &amp; Puzzles</div>
+                    <div class="cat-grid">
+                        <label class="cat-item"><input type="checkbox" value="seelie" /><span>Seelie</span><em
+                                data-count="seelie">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox" value="monument" /><span>Monument</span><em
+                                data-count="monument">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox" value="time_trial" /><span>Time Trial</span><em
+                                data-count="time_trial">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox" value="puzzle" /><span>Puzzle</span><em
+                                data-count="puzzle">0/0</em></label>
+                        <label class="cat-item"><input type="checkbox" value="other" /><span>Other</span><em
+                                data-count="other">0/0</em></label>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <script src="popup.js"></script>
+</body>
+
+</html>

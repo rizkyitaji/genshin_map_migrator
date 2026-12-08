@@ -1,0 +1,54 @@
+{
+    "manifest_version": 3,
+    "name": "AppSample to HoYoLAB Migrator",
+    "version": "1.2.0",
+    "description": "Migrate marked Genshin Impact pins from AppSample to HoYoLAB Interactive Map.",
+    "permissions": [
+        "storage",
+        "tabs"
+    ],
+    "host_permissions": [
+        "*://*.appsample.com/*",
+        "*://genshin-impact-map.appsample.com/*",
+        "*://firestore.googleapis.com/*",
+        "*://game-data.lemonapi.com/*",
+        "*://game-data.b-cdn.net/*",
+        "*://act.hoyolab.com/*",
+        "*://sg-public-api.hoyolab.com/*",
+        "*://sg-public-api-static.hoyolab.com/*"
+    ],
+    "action": {
+        "default_popup": "popup.html"
+    },
+    "content_scripts": [
+        {
+            "matches": [
+                "*://*.appsample.com/*",
+                "*://genshin-impact-map.appsample.com/*"
+            ],
+            "js": [
+                "content_appsample.js"
+            ],
+            "run_at": "document_idle"
+        },
+        {
+            "matches": [
+                "*://act.hoyolab.com/*"
+            ],
+            "js": [
+                "hook_hoyolab.js"
+            ],
+            "world": "MAIN",
+            "run_at": "document_start"
+        },
+        {
+            "matches": [
+                "*://act.hoyolab.com/*"
+            ],
+            "js": [
+                "content_hoyolab.js"
+            ],
+            "run_at": "document_idle"
+        }
+    ]
+}
