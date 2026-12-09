@@ -12,10 +12,7 @@
         <div class="col-left">
             <div class="header">
                 <h1>AppSample &rarr; HoYoLAB</h1>
-                <div class="row-between" style="gap: 6px;">
-                    <button id="btnPopout" class="btn-mini" title="Open in detached window">Popout</button>
-                    <span class="badge">READ-ONLY</span>
-                </div>
+                <span id="modeBadge" class="badge">DRY-RUN</span>
             </div>
 
             <div class="card">
@@ -29,17 +26,18 @@
                 <div class="row-between">
                     <label class="toggle-label">
                         <input type="checkbox" id="chkDryRun" checked />
-                        <span>Simulation Mode (Dry-Run)</span>
+                        <span>Simulation Mode</span>
                     </label>
                     <div class="delay-wrap">
                         <label for="inputDelay">Delay</label>
-                        <input type="number" id="inputDelay" value="450" min="150" max="5000" step="50" />
+                        <input type="number" id="inputDelay" value="250" min="100" max="5000" step="50" />
                         <span>ms</span>
                     </div>
                 </div>
+                <div id="modeHint" class="sub-info">Preview only (no changes to HoYoLAB).</div>
 
                 <div class="btn-group">
-                    <button id="btnStart" class="btn btn-success" disabled>Migrate Selected</button>
+                    <button id="btnStart" class="btn btn-success" disabled>Simulate (Dry-Run)</button>
                     <button id="btnStop" class="btn btn-danger" disabled>Stop</button>
                 </div>
 

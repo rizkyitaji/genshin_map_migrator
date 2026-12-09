@@ -46,6 +46,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
             const markers = [];
             const centroidAgg = {};
+            const rawCoordsByLabel = {};
+            const appLabelCatAgg = {};
+            const otherTypeAgg = {};
             const totalCounts = {};
             const oculusRefs = [];
             const allShrines = [];
@@ -58,6 +61,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
                 const lng = lngs[i];
                 const lat = lats[i];
                 const idStr = String(curId);
+                const isUserMarked = userIdSet.has(idStr);
 
                 const labelName = typeNameMap[typeCode] || typeCode;
                 const category = mapToUiCategory(labelName, lng, lat);
@@ -73,11 +77,19 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
                             id: idStr,
                             lng,
                             lat,
-                            marked: userIdSet.has(idStr),
+                            marked: isUserMarked,
                             category
                         });
                     } else {
                         totalCounts[category] = (totalCounts[category] || 0) + 1;
+                    }
+
+                    if (category === 'other') {
+                        if (!otherTypeAgg[typeCode]) {
+                            otherTypeAgg[typeCode] = { marked: 0, total: 0, label: labelName };
+                        }
+                        otherTypeAgg[typeCode].total += 1;
+                        if (isUserMarked) otherTypeAgg[typeCode].marked += 1;
                     }
 
                     if (/^o\d+$/.test(typeCode)) {
@@ -90,10 +102,18 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
                         centroidAgg[labelId].sumLng2 += lng * lng;
                         centroidAgg[labelId].sumLat2 += lat * lat;
                         centroidAgg[labelId].count += 1;
+
+                        if (category && category !== 'other' && !category.startsWith('shrine_')) {
+                            if (!appLabelCatAgg[category]) appLabelCatAgg[category] = {};
+                            appLabelCatAgg[category][labelId] = (appLabelCatAgg[category][labelId] || 0) + 1;
+
+                            if (!rawCoordsByLabel[labelId]) rawCoordsByLabel[labelId] = [];
+                            rawCoordsByLabel[labelId].push(Number(lng.toFixed(6)), Number(lat.toFixed(6)));
+                        }
                     }
                 }
 
-                if (!userIdSet.has(idStr)) continue;
+                if (!isUserMarked) continue;
 
                 markers.push({
                     id: idStr,
@@ -105,6 +125,21 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
                     lng,
                     lat
                 });
+            }
+
+            const appLabelIdByCat = {};
+            for (const [cat, countsByLid] of Object.entries(appLabelCatAgg)) {
+                let bestLid = null;
+                let bestCnt = -1;
+                for (const [lidStr, cnt] of Object.entries(countsByLid)) {
+                    if (cnt > bestCnt) {
+                        bestCnt = cnt;
+                        bestLid = Number(lidStr);
+                    }
+                }
+                if (bestLid != null) {
+                    appLabelIdByCat[cat] = bestLid;
+                }
             }
 
             const shrineCatById = {};
@@ -149,7 +184,30 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
                 }
             }
 
-            sendResponse({ ok: true, markers, calibrationCentroids, totalCounts, allShrines });
+            const masterCoordsByLabel = {};
+            for (const [labelId, flat] of Object.entries(rawCoordsByLabel)) {
+                const count = flat.length / 2;
+                if (count >= 20 && count <= 1500) {
+                    masterCoordsByLabel[labelId] = flat;
+                }
+            }
+
+            const unmappedTypes = Object.entries(otherTypeAgg)
+                .filter(([, st]) => st.marked > 0)
+                .sort((a, b) => b[1].marked - a[1].marked)
+                .slice(0, 8)
+                .map(([tc, st]) => `${tc}:${st.label}(${st.marked}/${st.total})`);
+
+            sendResponse({
+                ok: true,
+                markers,
+                calibrationCentroids,
+                appLabelIdByCat,
+                masterCoordsByLabel,
+                totalCounts,
+                allShrines,
+                unmappedTypes
+            });
         } catch (err) {
             sendResponse({ ok: false, error: err.message });
         }
@@ -170,15 +228,54 @@ function getOculusRegion(category) {
     return null;
 }
 
+const KNOWN_APPSAMPLE_TYPES = {
+    o44: 'Exquisite Chest',
+    o45: 'Precious Chest',
+    o46: 'Luxurious Chest'
+};
+
+function extractLabelFromContainer(el, img) {
+    if (!el) return '';
+    const attrTitle =
+        el.getAttribute('title') ||
+        el.getAttribute('aria-label') ||
+        img?.getAttribute('alt') ||
+        img?.getAttribute('title');
+    if (attrTitle && attrTitle.trim()) return attrTitle.trim();
+
+    const textParts = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+        const txt = node.nodeValue.trim();
+        if (!txt || /^[\d,/.\s]+$/.test(txt)) continue;
+        textParts.push(txt);
+    }
+    return textParts[0] || '';
+}
+
 function scrapeTypeNameMap() {
     const map = {};
     document.querySelectorAll('button[title] img[src*="/gim/markers/"]').forEach((img) => {
         const btn = img.closest('button[title]');
-        const m = img.src.match(/\/markers\/(o\d+)\.png/);
-        if (btn && m) {
+        const m = img.src.match(/\/markers\/(o\d+)\./);
+        if (btn && m && !map[m[1]]) {
             map[m[1]] = btn.getAttribute('title').trim();
         }
     });
+    document.querySelectorAll('img[src*="/markers/"], [style*="/markers/"]').forEach((el) => {
+        const src = el.tagName === 'IMG' ? el.src : el.getAttribute('style') || '';
+        const m = src.match(/\/markers\/([^/?#"')]+?)(?:\.[a-z0-9]+)?(?:[?#"' )]|$)/i);
+        if (!m) return;
+        const code = m[1];
+        if (map[code]) return;
+        const container = el.closest('button, [role="button"], [title], a');
+        const label = extractLabelFromContainer(container, el);
+        if (label) {
+            map[code] = label;
+        }
+    });
+    Object.assign(map, KNOWN_APPSAMPLE_TYPES);
     return map;
 }
 

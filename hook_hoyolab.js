@@ -97,6 +97,8 @@
                 let bodyStr = null;
                 if (typeof body === 'string') {
                     bodyStr = body;
+                } else if (body instanceof URLSearchParams) {
+                    bodyStr = body.toString();
                 } else if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
                     bodyStr = new TextDecoder().decode(body);
                 }

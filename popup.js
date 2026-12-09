@@ -1,7 +1,19 @@
 let cachedMarkers = [];
 let cachedCentroids = {};
+let cachedAppLabelIdByCat = {};
+let cachedMasterCoordsByLabel = {};
 let cachedTotalCounts = {};
 let isRunning = false;
+
+async function findPreferredTab(urls, preferredSubstrings = []) {
+    const tabs = await chrome.tabs.query({ url: urls });
+    if (!tabs.length) return null;
+    for (const sub of preferredSubstrings) {
+        const match = tabs.find((t) => (t.url || '').toLowerCase().includes(sub));
+        if (match) return match;
+    }
+    return tabs.find((t) => t.active) || tabs[0];
+}
 
 const SHRINE_CATEGORIES = [
     'shrine_mondstadt',
@@ -14,11 +26,12 @@ const SHRINE_CATEGORIES = [
     'shrine_snezhnaya'
 ];
 
-const btnPopout = document.getElementById('btnPopout');
+const modeBadge = document.getElementById('modeBadge');
 const btnExtract = document.getElementById('btnExtract');
 const extractStatus = document.getElementById('extractStatus');
 const apiHookStatus = document.getElementById('apiHookStatus');
 const chkDryRun = document.getElementById('chkDryRun');
+const modeHint = document.getElementById('modeHint');
 const inputDelay = document.getElementById('inputDelay');
 const btnStart = document.getElementById('btnStart');
 const btnStop = document.getElementById('btnStop');
@@ -31,11 +44,6 @@ const btnSelectAll = document.getElementById('btnSelectAll');
 const btnDeselectAll = document.getElementById('btnDeselectAll');
 const totalShrineCount = document.getElementById('totalShrineCount');
 
-const isDetachedWindow = new URLSearchParams(window.location.search).get('popout') === '1';
-if (isDetachedWindow && btnPopout) {
-    btnPopout.style.display = 'none';
-}
-
 function appendLog(text, type = '', customTime = null) {
     if (!text) return;
     const stamp = customTime || new Date().toLocaleTimeString('en-US', { hour12: true });
@@ -43,14 +51,33 @@ function appendLog(text, type = '', customTime = null) {
     div.className = `log-line ${type ? 'log-' + type : ''}`;
     div.textContent = `[${stamp}] ${text}`;
     logBox.appendChild(div);
+    while (logBox.children.length > 250) {
+        logBox.removeChild(logBox.firstChild);
+    }
     logBox.scrollTop = logBox.scrollHeight;
 }
 
-function setApiHookReady(isReady, url = '') {
+function updateModeBadge() {
+    const isDryRun = chkDryRun.checked;
+    if (modeBadge) {
+        modeBadge.textContent = isDryRun ? 'DRY-RUN' : 'LIVE';
+        modeBadge.classList.toggle('badge-live', !isDryRun);
+    }
+    if (btnStart) {
+        btnStart.textContent = isDryRun ? 'Simulate (Dry-Run)' : 'Migrate Selected (LIVE)';
+    }
+    if (modeHint) {
+        modeHint.textContent = isDryRun
+            ? 'Preview only (no changes to HoYoLAB).'
+            : 'Live mode: markers will be marked on HoYoLAB.';
+        modeHint.style.color = isDryRun ? '#8b949e' : '#58a6ff';
+    }
+}
+
+function setApiHookReady(isReady) {
     if (!apiHookStatus) return;
     if (isReady) {
-        const endpoint = url ? url.split('?')[0].split('/').slice(-2).join('/') : 'Ready';
-        apiHookStatus.textContent = `HoYoLAB Mark API: Ready (${endpoint})`;
+        apiHookStatus.textContent = 'HoYoLAB Mark API: Ready';
         apiHookStatus.style.color = '#3fb950';
     } else {
         apiHookStatus.textContent = 'HoYoLAB Mark API: Click Mark on an unmarked pin in HoYoLAB';
@@ -90,11 +117,32 @@ function saveState() {
     chrome.storage.local.set({
         cachedMarkers,
         cachedCentroids,
+        cachedAppLabelIdByCat,
+        cachedMasterCoordsByLabel,
         cachedTotalCounts,
         selectedCategories: selected,
-        dryRun: chkDryRun.checked,
-        delayMs: Number(inputDelay.value) || 450
+        delayMs: Number(inputDelay.value) || 250
     });
+}
+
+function applyProgressUI({ current, total, status, running, done }) {
+    if (typeof current === 'number' && typeof total === 'number') {
+        const pct = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : 0;
+        progressFill.style.width = `${pct}%`;
+        progressCount.textContent = `${current} / ${total}`;
+    }
+    if (status) {
+        statusText.textContent = status;
+    }
+    if (done) {
+        isRunning = false;
+        btnStart.disabled = cachedMarkers.length === 0;
+        btnStop.disabled = true;
+    } else if (running) {
+        isRunning = true;
+        btnStart.disabled = true;
+        btnStop.disabled = false;
+    }
 }
 
 function restoreState() {
@@ -102,30 +150,38 @@ function restoreState() {
         [
             'cachedMarkers',
             'cachedCentroids',
+            'cachedAppLabelIdByCat',
+            'cachedMasterCoordsByLabel',
             'cachedTotalCounts',
             'selectedCategories',
-            'dryRun',
             'delayMs',
+            'delayDefaultMigratedV2',
             'capturedMarkTemplate',
-            'recentTrafficLogs'
+            'recentTrafficLogs',
+            'lastMigrationState'
         ],
-        (res) => {
-            setApiHookReady(Boolean(res.capturedMarkTemplate?.url), res.capturedMarkTemplate?.url || '');
+        async (res) => {
+            setApiHookReady(Boolean(res.capturedMarkTemplate?.url));
 
             if (Array.isArray(res.recentTrafficLogs) && res.recentTrafficLogs.length > 0) {
                 logBox.innerHTML = '';
                 for (const item of res.recentTrafficLogs) {
-                    appendLog(item.text, 'warn', item.time);
+                    appendLog(item.text, item.type || 'warn', item.time);
                 }
             }
 
             if (Array.isArray(res.cachedMarkers) && res.cachedMarkers.length > 0) {
                 cachedMarkers = res.cachedMarkers;
                 cachedCentroids = res.cachedCentroids || {};
+                cachedAppLabelIdByCat = res.cachedAppLabelIdByCat || {};
+                cachedMasterCoordsByLabel = res.cachedMasterCoordsByLabel || {};
                 cachedTotalCounts = res.cachedTotalCounts || {};
                 updateCounts(cachedMarkers, cachedTotalCounts);
-                extractStatus.textContent = `Loaded ${cachedMarkers.length} markers from AppSample.`;
-                btnStart.disabled = false;
+                const hasMasterCoords = Object.keys(cachedMasterCoordsByLabel).length > 0;
+                extractStatus.textContent = hasMasterCoords
+                    ? `Loaded ${cachedMarkers.length} markers from AppSample.`
+                    : `Loaded ${cachedMarkers.length} markers (click Extract again for ICP data).`;
+                btnStart.disabled = isRunning;
             }
 
             if (Array.isArray(res.selectedCategories)) {
@@ -135,32 +191,53 @@ function restoreState() {
                 });
             }
 
-            if (typeof res.dryRun === 'boolean') {
-                chkDryRun.checked = res.dryRun;
+            chkDryRun.checked = true;
+            updateModeBadge();
+
+            if (!res.delayDefaultMigratedV2 && (!res.delayMs || Number(res.delayMs) === 450)) {
+                inputDelay.value = 250;
+                chrome.storage.local.set({ delayMs: 250, delayDefaultMigratedV2: true });
+            } else if (res.delayMs) {
+                inputDelay.value = Math.max(100, Number(res.delayMs) || 250);
+                if (!res.delayDefaultMigratedV2) {
+                    chrome.storage.local.set({ delayDefaultMigratedV2: true });
+                }
+            } else {
+                inputDelay.value = 250;
             }
 
-            if (res.delayMs) {
-                inputDelay.value = res.delayMs;
+            if (res.lastMigrationState) {
+                const lastState = { ...res.lastMigrationState };
+                if (lastState.status === 'Simulation complete! Uncheck Simulation Mode to run LIVE.') {
+                    lastState.status = 'Dry-run complete (preview only)';
+                }
+                applyProgressUI(lastState);
+            }
+
+            const hoyoTab = await findPreferredTab(
+                ['*://act.hoyolab.com/*'],
+                ['genshin-impact-map', 'ys/app/interactive-map', 'map']
+            );
+            if (hoyoTab) {
+                chrome.tabs.sendMessage(hoyoTab.id, { action: 'GET_MIGRATION_STATE' }, (state) => {
+                    if (chrome.runtime.lastError || !state) return;
+                    if (state.isRunning) {
+                        chkDryRun.checked = Boolean(state.dryRun);
+                        updateModeBadge();
+                        applyProgressUI({ ...state, running: true });
+                    }
+                });
             }
         }
     );
 }
 
-if (btnPopout) {
-    btnPopout.addEventListener('click', () => {
-        const url = chrome.runtime.getURL('popup.html?popout=1');
-        chrome.windows.create({
-            url,
-            type: 'popup',
-            width: 780,
-            height: 540
-        });
-    });
-}
-
 btnExtract.addEventListener('click', async () => {
-    const tabs = await chrome.tabs.query({ url: ['*://*.appsample.com/*', '*://genshin-impact-map.appsample.com/*'] });
-    if (!tabs.length) {
+    const appTab = await findPreferredTab(
+        ['*://*.appsample.com/*', '*://genshin-impact-map.appsample.com/*'],
+        ['genshin-impact-map.appsample.com']
+    );
+    if (!appTab) {
         appendLog('AppSample tab not found. Please open the Genshin Impact map on AppSample first.', 'err');
         return;
     }
@@ -168,7 +245,7 @@ btnExtract.addEventListener('click', async () => {
     btnExtract.disabled = true;
     extractStatus.textContent = 'Extracting data from AppSample...';
 
-    chrome.tabs.sendMessage(tabs[0].id, { action: 'EXTRACT_APPSAMPLE' }, async (res) => {
+    chrome.tabs.sendMessage(appTab.id, { action: 'EXTRACT_APPSAMPLE' }, async (res) => {
         if (chrome.runtime.lastError || !res) {
             btnExtract.disabled = false;
             extractStatus.textContent = 'Failed to connect to AppSample tab.';
@@ -185,46 +262,52 @@ btnExtract.addEventListener('click', async () => {
 
         cachedMarkers = res.markers || [];
         cachedCentroids = res.calibrationCentroids || {};
+        cachedAppLabelIdByCat = res.appLabelIdByCat || {};
+        cachedMasterCoordsByLabel = res.masterCoordsByLabel || {};
         cachedTotalCounts = res.totalCounts || {};
         const allShrines = res.allShrines || [];
+        const unmappedTypes = res.unmappedTypes || [];
 
-        const hoyoTabs = await chrome.tabs.query({ url: ['*://act.hoyolab.com/*'] });
-        if (hoyoTabs.length && allShrines.length > 0) {
+        const finishExtract = () => {
+            btnExtract.disabled = false;
+            updateCounts(cachedMarkers, cachedTotalCounts);
+            saveState();
+            extractStatus.textContent = `Successfully loaded ${cachedMarkers.length} markers.`;
+            appendLog(`Successfully loaded ${cachedMarkers.length} markers from AppSample.`, 'ok');
+            if (unmappedTypes.length > 0) {
+                appendLog(`Unmapped types in Other: ${unmappedTypes.join(', ')}`, 'warn');
+            }
+            btnStart.disabled = cachedMarkers.length === 0;
+        };
+
+        const hoyoTab = await findPreferredTab(['*://act.hoyolab.com/*'], ['genshin-impact-map', 'ys/app/interactive-map', 'map']);
+        if (hoyoTab && allShrines.length > 0) {
             chrome.tabs.sendMessage(
-                hoyoTabs[0].id,
+                hoyoTab.id,
                 {
                     action: 'SYNC_SHRINE_COUNTS',
                     payload: {
                         markers: cachedMarkers,
                         allShrines,
-                        calibrationCentroids: cachedCentroids
+                        calibrationCentroids: cachedCentroids,
+                        appLabelIdByCat: cachedAppLabelIdByCat,
+                        masterCoordsByLabel: cachedMasterCoordsByLabel
                     }
                 },
                 (syncRes) => {
-                    btnExtract.disabled = false;
                     if (!chrome.runtime.lastError && syncRes?.ok && syncRes.shrineCatById) {
                         cachedMarkers = cachedMarkers.map((m) =>
                             syncRes.shrineCatById[m.id] ? { ...m, category: syncRes.shrineCatById[m.id] } : m
                         );
                         cachedTotalCounts = { ...cachedTotalCounts, ...syncRes.shrineTotalCounts };
                     }
-                    updateCounts(cachedMarkers, cachedTotalCounts);
-                    saveState();
-                    extractStatus.textContent = `Successfully loaded ${cachedMarkers.length} markers.`;
-                    appendLog(`Successfully loaded ${cachedMarkers.length} markers from AppSample.`, 'ok');
-                    btnStart.disabled = cachedMarkers.length === 0;
+                    finishExtract();
                 }
             );
             return;
         }
 
-        btnExtract.disabled = false;
-        updateCounts(cachedMarkers, cachedTotalCounts);
-        saveState();
-
-        extractStatus.textContent = `Successfully loaded ${cachedMarkers.length} markers.`;
-        appendLog(`Successfully loaded ${cachedMarkers.length} markers from AppSample.`, 'ok');
-        btnStart.disabled = cachedMarkers.length === 0;
+        finishExtract();
     });
 });
 
@@ -235,13 +318,13 @@ btnStart.addEventListener('click', async () => {
         return;
     }
 
-    const tabs = await chrome.tabs.query({ url: ['*://act.hoyolab.com/*'] });
-    if (!tabs.length) {
+    const hoyoTab = await findPreferredTab(['*://act.hoyolab.com/*'], ['genshin-impact-map', 'ys/app/interactive-map', 'map']);
+    if (!hoyoTab) {
         appendLog('HoYoLAB Interactive Map tab not found.', 'err');
         return;
     }
 
-    const delayMs = Math.max(150, Number(inputDelay.value) || 450);
+    const delayMs = Math.max(100, Number(inputDelay.value) || 250);
     const dryRun = chkDryRun.checked;
     saveState();
 
@@ -256,11 +339,13 @@ btnStart.addEventListener('click', async () => {
         `Starting ${dryRun ? 'SIMULATION (Dry-Run)' : 'LIVE MIGRATION'} for ${categories.length} categories...`
     );
 
-    chrome.tabs.sendMessage(tabs[0].id, {
+    chrome.tabs.sendMessage(hoyoTab.id, {
         action: 'START_MIGRATION',
         payload: {
             markers: cachedMarkers,
             calibrationCentroids: cachedCentroids,
+            appLabelIdByCat: cachedAppLabelIdByCat,
+            masterCoordsByLabel: cachedMasterCoordsByLabel,
             categories,
             delayMs,
             dryRun
@@ -269,40 +354,32 @@ btnStart.addEventListener('click', async () => {
 });
 
 btnStop.addEventListener('click', async () => {
-    const tabs = await chrome.tabs.query({ url: ['*://act.hoyolab.com/*'] });
-    if (tabs.length) {
-        chrome.tabs.sendMessage(tabs[0].id, { action: 'STOP_MIGRATION' });
+    const hoyoTab = await findPreferredTab(['*://act.hoyolab.com/*'], ['genshin-impact-map', 'ys/app/interactive-map', 'map']);
+    if (hoyoTab) {
+        chrome.tabs.sendMessage(hoyoTab.id, { action: 'STOP_MIGRATION' });
     }
     btnStop.disabled = true;
 });
 
 chrome.runtime.onMessage.addListener((msg) => {
     if (msg.type === 'HOYOLAB_API_CAPTURED') {
-        setApiHookReady(true, msg.url);
-        appendLog(`HoYoLAB Mark API captured (${msg.url?.split('?')[0].split('/').slice(-2).join('/')})!`, 'ok');
+        setApiHookReady(true);
+        appendLog('HoYoLAB Mark API ready!', 'ok');
         return;
     }
 
     if (msg.type !== 'MIGRATION_PROGRESS') return;
 
-    if (typeof msg.current === 'number' && typeof msg.total === 'number') {
-        const pct = msg.total > 0 ? Math.min(100, Math.round((msg.current / msg.total) * 100)) : 0;
-        progressFill.style.width = `${pct}%`;
-        progressCount.textContent = `${msg.current} / ${msg.total}`;
-    }
-
-    if (msg.status) {
-        statusText.textContent = msg.status;
-    }
+    applyProgressUI({
+        current: msg.current,
+        total: msg.total,
+        status: msg.status,
+        running: !msg.done,
+        done: Boolean(msg.done)
+    });
 
     if (msg.log) {
         appendLog(msg.log, msg.logType || '');
-    }
-
-    if (msg.done) {
-        isRunning = false;
-        btnStart.disabled = cachedMarkers.length === 0;
-        btnStop.disabled = true;
     }
 });
 
@@ -326,7 +403,11 @@ btnDeselectAll.addEventListener('click', () => {
 });
 
 document.querySelectorAll('.cat-item input, #chkDryRun, #inputDelay').forEach((el) => {
-    el.addEventListener('change', saveState);
+    el.addEventListener('change', () => {
+        updateModeBadge();
+        saveState();
+    });
 });
 
+updateModeBadge();
 restoreState();
