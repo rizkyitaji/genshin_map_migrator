@@ -18,6 +18,17 @@ const REGIONS = [
     'snezhnaya'
 ];
 
+const OCULUS_CATEGORIES = new Set([
+    'anemoculus',
+    'geoculus',
+    'electroculus',
+    'dendroculus',
+    'hydroculus',
+    'pyroculus',
+    'lunoculus',
+    'cryoculus'
+]);
+
 const ANCHOR_KEYWORDS = {
     anemoculus: 'anemoculus',
     geoculus: 'geoculus',
@@ -32,7 +43,8 @@ const ANCHOR_KEYWORDS = {
 };
 
 const SHRINE_MAX_DIST = 140;
-const DEFAULT_MAX_DIST = 115;
+const OCULUS_MAX_DIST = 210;
+const DEFAULT_MAX_DIST = 60;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -58,8 +70,7 @@ function recordTrafficLog(entry) {
             time: new Date().toLocaleTimeString('en-US', { hour12: true }),
             text: entry
         });
-        const trimmed = list.slice(-25);
-        chrome.storage.local.set({ recentTrafficLogs: trimmed });
+        chrome.storage.local.set({ recentTrafficLogs: list.slice(-25) });
     });
 }
 
@@ -178,38 +189,28 @@ function fitLinear(xs, ys) {
     return { a, b };
 }
 
-function trimmedMeanAndStd(values, trimRatio = 0.08) {
-    const sorted = [...values].sort((a, b) => a - b);
-    const n = sorted.length;
-    const cut = n >= 30 ? Math.floor(n * trimRatio) : 0;
-    const slice = sorted.slice(cut, n - cut);
-    const m = slice.length;
-    let s = 0, s2 = 0;
-    for (const v of slice) {
-        s += v;
-        s2 += v * v;
-    }
-    const mean = s / m;
-    const std = Math.sqrt(Math.max(0, s2 / m - mean * mean));
-    return { mean, std };
-}
-
 function computeHoyoStats(pts) {
-    const xs = pts.map((p) => p.x_pos);
-    const ys = pts.map((p) => p.y_pos);
-    const rx = trimmedMeanAndStd(xs);
-    const ry = trimmedMeanAndStd(ys);
-    return { meanX: rx.mean, meanY: ry.mean, stdX: rx.std, stdY: ry.std };
+    const n = pts.length;
+    let sx = 0, sy = 0, sx2 = 0, sy2 = 0;
+    for (const p of pts) {
+        sx += p.x_pos;
+        sy += p.y_pos;
+        sx2 += p.x_pos * p.x_pos;
+        sy2 += p.y_pos * p.y_pos;
+    }
+    const meanX = sx / n;
+    const meanY = sy / n;
+    const stdX = Math.sqrt(Math.max(0, sx2 / n - meanX * meanX));
+    const stdY = Math.sqrt(Math.max(0, sy2 / n - meanY * meanY));
+    return { meanX, meanY, stdX, stdY };
 }
 
 function buildLocalTransform(appC, pts, globalFx, globalFy) {
     const stats = computeHoyoStats(pts);
     const signX = globalFx.a >= 0 ? 1 : -1;
     const signY = globalFy.a >= 0 ? 1 : -1;
-    const countRatio = Math.max(pts.length, appC.count) / Math.max(1, Math.min(pts.length, appC.count));
-    const useLocalScale = countRatio <= 1.12 && appC.stdLng > 1e-6 && appC.stdLat > 1e-6;
-    const aX = useLocalScale ? signX * (stats.stdX / appC.stdLng) : globalFx.a;
-    const aY = useLocalScale ? signY * (stats.stdY / appC.stdLat) : globalFy.a;
+    const aX = appC.stdLng > 1e-6 ? signX * (stats.stdX / appC.stdLng) : globalFx.a;
+    const aY = appC.stdLat > 1e-6 ? signY * (stats.stdY / appC.stdLat) : globalFy.a;
     return {
         fx: { a: aX, b: stats.meanX - aX * appC.lng },
         fy: { a: aY, b: stats.meanY - aY * appC.lat }
@@ -229,6 +230,15 @@ function findNearestPoint(candidates, predX, predY) {
     return { bestPoint, bestDist };
 }
 
+function matchWithTransform(candidates, tr, item) {
+    if (!tr || !tr.fx || !tr.fy || !candidates.length) {
+        return { bestPoint: null, bestDist: Infinity };
+    }
+    const predX = tr.fx.a * item.lng + tr.fx.b;
+    const predY = tr.fy.a * item.lat + tr.fy.b;
+    return findNearestPoint(candidates, predX, predY);
+}
+
 async function buildHoyoContext(mapId, markers, calibrationCentroids) {
     const [listRes, treeRes] = await Promise.all([
         fetch(`${HOYOLAB_LIST_URL}${mapId}`, { credentials: 'include' }),
@@ -245,7 +255,7 @@ async function buildHoyoContext(mapId, markers, calibrationCentroids) {
     }
 
     const labelIdByName = {};
-    const hoyoAnchorCandidates = {};
+    const hoyoAnchorIdByCat = {};
     const shrineLabelIdByRegion = {};
 
     const inspectGroup = (groupName, children) => {
@@ -291,11 +301,8 @@ async function buildHoyoContext(mapId, markers, calibrationCentroids) {
             }
             if (byLabel[node.id].length >= 20) {
                 for (const [cat, kw] of Object.entries(ANCHOR_KEYWORDS)) {
-                    if (lower.includes(kw)) {
-                        if (!hoyoAnchorCandidates[cat]) hoyoAnchorCandidates[cat] = [];
-                        if (!hoyoAnchorCandidates[cat].includes(node.id)) {
-                            hoyoAnchorCandidates[cat].push(node.id);
-                        }
+                    if (!hoyoAnchorIdByCat[cat] && lower.includes(kw)) {
+                        hoyoAnchorIdByCat[cat] = node.id;
                     }
                 }
             }
@@ -339,28 +346,6 @@ async function buildHoyoContext(mapId, markers, calibrationCentroids) {
         }
     }
 
-    const hoyoAnchorIdByCat = {};
-    for (const cat of Object.keys(ANCHOR_KEYWORDS)) {
-        const cands = hoyoAnchorCandidates[cat] || [];
-        if (!cands.length) continue;
-        const appLid = appLabelIdByCat[cat];
-        const appC = appLid ? calibrationCentroids?.[appLid] : null;
-        if (appC) {
-            let bestLid = cands[0];
-            let bestDiff = Infinity;
-            for (const lid of cands) {
-                const diff = Math.abs((byLabel[lid]?.length || 0) - appC.count);
-                if (diff < bestDiff) {
-                    bestDiff = diff;
-                    bestLid = lid;
-                }
-            }
-            hoyoAnchorIdByCat[cat] = bestLid;
-        } else {
-            hoyoAnchorIdByCat[cat] = cands[0];
-        }
-    }
-
     const calLng = [], calLat = [], calX = [], calY = [];
     for (const cat of Object.keys(ANCHOR_KEYWORDS)) {
         const appLid = appLabelIdByCat[cat];
@@ -368,8 +353,7 @@ async function buildHoyoContext(mapId, markers, calibrationCentroids) {
         const appC = appLid ? calibrationCentroids?.[appLid] : null;
         const pts = hoyoLid ? byLabel[hoyoLid] : null;
         if (!appC || !pts || pts.length < 20) continue;
-        const ratio = Math.max(pts.length, appC.count) / Math.max(1, Math.min(pts.length, appC.count));
-        if (ratio > 1.35) continue;
+        if (Math.abs(pts.length - appC.count) > 10) continue;
 
         const stats = computeHoyoStats(pts);
         calLng.push(appC.lng);
@@ -389,8 +373,7 @@ async function buildHoyoContext(mapId, markers, calibrationCentroids) {
             const appC = appLid ? calibrationCentroids?.[appLid] : null;
             const pts = hoyoLid ? byLabel[hoyoLid] : null;
             if (!appC || !pts || pts.length < 20) continue;
-            const ratio = Math.max(pts.length, appC.count) / Math.max(1, Math.min(pts.length, appC.count));
-            if (ratio > 1.35) continue;
+            if (Math.abs(pts.length - appC.count) > Math.max(8, appC.count * 0.06)) continue;
             const tr = buildLocalTransform(appC, pts, globalFx, globalFy);
             regionAnchors.push({ lng: appC.lng, lat: appC.lat, fx: tr.fx, fy: tr.fy });
         }
@@ -694,122 +677,36 @@ async function runMigration({ markers, calibrationCentroids, categories, delayMs
         logType: 'ok'
     });
 
-    const groups = new Map();
-    for (const item of targetMarkers) {
-        const isShrine = item.category && item.category.startsWith('shrine_');
-        let groupKey = '';
-        let candidates = [];
-        let resolvedLabelId = null;
+    const labelTransformCache = {};
+    const getTransformForLabel = (item, resolvedLabelId, candidates) => {
+        const key = `${item.category}_${resolvedLabelId}`;
+        if (labelTransformCache[key]) return labelTransformCache[key];
 
-        if (isShrine) {
-            const reg = item.category.replace('shrine_', '');
-            const lid = ctx.shrineLabelIdByRegion[reg];
-            groupKey = `shrine_${reg}`;
-            candidates = lid ? (ctx.byLabel[lid] || []) : [];
-        } else {
-            const rawName = (item.name || '').trim().toLowerCase();
-            const cleanName = rawName.replace(/\s*\(.*?\)\s*/g, '').trim();
-            resolvedLabelId =
-                ctx.hoyoAnchorIdByCat[item.category] ??
-                ctx.labelIdByName[rawName] ??
-                ctx.labelIdByName[cleanName] ??
-                (ctx.byLabel[item.labelId] ? item.labelId : null);
-            groupKey = `lbl_${resolvedLabelId}`;
-            candidates = ctx.byLabel[resolvedLabelId] || [];
+        const appLid = item.labelId || ctx.appLabelIdByCat[item.category];
+        const appC = appLid ? calibrationCentroids?.[appLid] : null;
+        if (
+            appC &&
+            candidates.length >= 20 &&
+            Math.abs(candidates.length - appC.count) <= Math.max(8, appC.count * 0.06)
+        ) {
+            labelTransformCache[key] = buildLocalTransform(appC, candidates, ctx.globalFx, ctx.globalFy);
+            return labelTransformCache[key];
         }
 
-        if (!groups.has(groupKey)) {
-            groups.set(groupKey, {
-                items: [],
-                candidates,
-                resolvedLabelId,
-                category: item.category,
-                isShrine
-            });
-        }
-        groups.get(groupKey).items.push(item);
-    }
-
-    const resolvedPairs = [];
-
-    for (const [, grp] of groups.entries()) {
-        const { items, candidates, category, isShrine } = grp;
-        const maxDist = isShrine ? SHRINE_MAX_DIST : DEFAULT_MAX_DIST;
-
-        if (!candidates.length) {
-            for (const item of items) {
-                resolvedPairs.push({ item, bestPoint: null, bestDist: Infinity, maxDist });
-            }
-            continue;
-        }
-
-        let baseTr = null;
-        if (isShrine) {
-            baseTr = ctx.getNearestRegionTransform(items[0].lng, items[0].lat);
-        } else {
-            const sampleItem = items[0];
-            const appLid = sampleItem.labelId || ctx.appLabelIdByCat[category];
-            const appC = appLid ? calibrationCentroids?.[appLid] : null;
-            const ratio = appC
-                ? Math.max(candidates.length, appC.count) / Math.max(1, Math.min(candidates.length, appC.count))
-                : Infinity;
-            if (appC && candidates.length >= 20 && ratio <= 1.35) {
-                baseTr = buildLocalTransform(appC, candidates, ctx.globalFx, ctx.globalFy);
-            } else {
-                baseTr = ctx.getNearestRegionTransform(sampleItem.lng, sampleItem.lat);
-            }
-        }
-
-        const inlierLngs = [], inlierLats = [], inlierXs = [], inlierYs = [];
-        for (const item of items) {
-            const predX = baseTr.fx.a * item.lng + baseTr.fx.b;
-            const predY = baseTr.fy.a * item.lat + baseTr.fy.b;
-            const { bestPoint, bestDist } = findNearestPoint(candidates, predX, predY);
-            if (bestPoint && bestDist <= 165) {
-                inlierLngs.push(item.lng);
-                inlierLats.push(item.lat);
-                inlierXs.push(bestPoint.x_pos);
-                inlierYs.push(bestPoint.y_pos);
-            }
-        }
-
-        let finalTr = baseTr;
-        const spreadLng = inlierLngs.length ? Math.max(...inlierLngs) - Math.min(...inlierLngs) : 0;
-        const spreadLat = inlierLats.length ? Math.max(...inlierLats) - Math.min(...inlierLats) : 0;
-
-        if (!isShrine && inlierLngs.length >= 6 && spreadLng > 0.02 && spreadLat > 0.02) {
-            const refFx = fitLinear(inlierLngs, inlierXs);
-            const refFy = fitLinear(inlierLats, inlierYs);
-            if (
-                refFx &&
-                refFy &&
-                refFx.a / baseTr.fx.a >= 0.75 &&
-                refFx.a / baseTr.fx.a <= 1.35 &&
-                refFy.a / baseTr.fy.a >= 0.75 &&
-                refFy.a / baseTr.fy.a <= 1.35
-            ) {
-                finalTr = { fx: refFx, fy: refFy };
-            }
-        }
-
-        for (const item of items) {
-            const predX = finalTr.fx.a * item.lng + finalTr.fx.b;
-            const predY = finalTr.fy.a * item.lat + finalTr.fy.b;
-            const { bestPoint, bestDist } = findNearestPoint(candidates, predX, predY);
-            resolvedPairs.push({ item, bestPoint, bestDist, maxDist });
-        }
-    }
+        labelTransformCache[key] = null;
+        return null;
+    };
 
     let current = 0;
     let matched = 0;
     let skipped = 0;
     let loggedDebug = false;
 
-    for (const { item, bestPoint, bestDist, maxDist } of resolvedPairs) {
+    for (const item of targetMarkers) {
         if (isStopped) {
             sendProgress({
                 current,
-                total: resolvedPairs.length,
+                total: targetMarkers.length,
                 status: 'Stopped by user.',
                 log: `Stopped. Matched: ${matched}, Skipped: ${skipped}.`,
                 logType: 'warn',
@@ -820,15 +717,60 @@ async function runMigration({ markers, calibrationCentroids, categories, delayMs
 
         current++;
 
+        const isShrine = item.category && item.category.startsWith('shrine_');
+        const isOculus = item.category && OCULUS_CATEGORIES.has(item.category);
+        const maxDist = isShrine ? SHRINE_MAX_DIST : isOculus ? OCULUS_MAX_DIST : DEFAULT_MAX_DIST;
+        let candidates = [];
+        let bestPoint = null;
+        let bestDist = Infinity;
+
+        if (isShrine) {
+            const reg = item.category.replace('shrine_', '');
+            const lid = ctx.shrineLabelIdByRegion[reg];
+            candidates = lid ? (ctx.byLabel[lid] || []) : [];
+            const activeTr = ctx.getNearestRegionTransform(item.lng, item.lat);
+            ({ bestPoint, bestDist } = matchWithTransform(candidates, activeTr, item));
+        } else {
+            const rawName = (item.name || '').trim().toLowerCase();
+            const cleanName = rawName.replace(/\s*\(.*?\)\s*/g, '').trim();
+            const resolvedLabelId =
+                ctx.hoyoAnchorIdByCat[item.category] ??
+                ctx.labelIdByName[rawName] ??
+                ctx.labelIdByName[cleanName] ??
+                (ctx.byLabel[item.labelId] ? item.labelId : null);
+            candidates = ctx.byLabel[resolvedLabelId] || [];
+
+            const localTr = getTransformForLabel(item, resolvedLabelId, candidates);
+            const nearestTr = ctx.getNearestRegionTransform(item.lng, item.lat);
+
+            if (isOculus) {
+                const mLocal = matchWithTransform(candidates, localTr, item);
+                const mNearest = matchWithTransform(candidates, nearestTr, item);
+                const mGlobal = matchWithTransform(
+                    candidates,
+                    { fx: ctx.globalFx, fy: ctx.globalFy },
+                    item
+                );
+                for (const cand of [mLocal, mNearest, mGlobal]) {
+                    if (cand.bestPoint && cand.bestDist < bestDist) {
+                        bestDist = cand.bestDist;
+                        bestPoint = cand.bestPoint;
+                    }
+                }
+            } else {
+                const activeTr = localTr || nearestTr;
+                ({ bestPoint, bestDist } = matchWithTransform(candidates, activeTr, item));
+            }
+        }
+
         if (!bestPoint || bestDist > maxDist) {
             skipped++;
             if (skipped <= 10) {
-                const note = isFinite(bestDist) && bestDist > 250 ? ' (sub-map/other map)' : '';
                 sendProgress({
                     current,
-                    total: resolvedPairs.length,
+                    total: targetMarkers.length,
                     status: `Skipped (${item.name})`,
-                    log: `Skip #${item.id} (${item.name}) dist ${isFinite(bestDist) ? Math.round(bestDist) + 'px' : 'none'}${note}`,
+                    log: `Skip #${item.id} (${item.name}) dist ${isFinite(bestDist) ? Math.round(bestDist) + 'px' : 'none'}`,
                     logType: 'warn'
                 });
             }
@@ -839,7 +781,7 @@ async function runMigration({ markers, calibrationCentroids, categories, delayMs
             matched++;
             sendProgress({
                 current,
-                total: resolvedPairs.length,
+                total: targetMarkers.length,
                 status: `[SIMULATION] ${item.name} -> #${bestPoint.id}`,
                 log: current <= 10
                     ? `[Dry-Run] #${item.id} -> HoYoLAB #${bestPoint.id} (${bestDist.toFixed(1)}px)`
@@ -864,7 +806,7 @@ async function runMigration({ markers, calibrationCentroids, categories, delayMs
         if (!execRes.ok) {
             sendProgress({
                 current,
-                total: resolvedPairs.length,
+                total: targetMarkers.length,
                 status: `Network error #${bestPoint.id}`,
                 log: `Error #${bestPoint.id}: ${execRes.error}`,
                 logType: 'err'
@@ -872,7 +814,7 @@ async function runMigration({ markers, calibrationCentroids, categories, delayMs
         } else if (execRes.data?.retcode !== 0) {
             sendProgress({
                 current,
-                total: resolvedPairs.length,
+                total: targetMarkers.length,
                 status: `Failed #${bestPoint.id}`,
                 log: `Failed HoYoLAB #${bestPoint.id}: ${execRes.data?.message || execRes.data?.retcode}`,
                 logType: 'err'
@@ -881,7 +823,7 @@ async function runMigration({ markers, calibrationCentroids, categories, delayMs
             matched++;
             sendProgress({
                 current,
-                total: resolvedPairs.length,
+                total: targetMarkers.length,
                 status: `Marked: ${item.name} (#${bestPoint.id})`,
                 log: matched <= 15 ? `Marked #${bestPoint.id} (${item.name})` : null,
                 logType: 'ok'
@@ -892,8 +834,8 @@ async function runMigration({ markers, calibrationCentroids, categories, delayMs
     }
 
     sendProgress({
-        current: resolvedPairs.length,
-        total: resolvedPairs.length,
+        current: targetMarkers.length,
+        total: targetMarkers.length,
         status: dryRun ? 'Simulation complete!' : 'Migration complete! Refresh HoYoLAB (F5).',
         log: dryRun
             ? `Done! Matched: ${matched}, Skipped: ${skipped}.`
